@@ -2,6 +2,9 @@
 
 ## 2026-12-27
 
+- **Host Topology Live Ubuntu 24.04 Fixes** (`@Apartman36`):
+  - Updated `domain.ParseFindmnt` (`internal/domain/host_topology.go`) to keep the top-most stacked mount when Linux reports overmounted targets (e.g. `/proc/sys/fs/binfmt_misc` over `systemd-1 autofs` on Ubuntu 24.04 / Debian 12, or `/run/user` on WSL2) instead of failing with `duplicate findmnt target`.
+  - Allowed `collectHostTopology` (`internal/collect/host_topology.go`) to return empty `DockerVolumes` when `/usr/bin/docker` is not installed (and empty `FstabMounts` when `/etc/fstab` is absent) so non-Docker hosts succeed.
 - **Host Topology `nftables_baseline` & Generic Package Registry Release** (`@maintainer | #6`):
   - Added `NftablesTarget`, `NftablesActual`, strict `ValidateHostTopology` rules (`policy == "drop"`, table/chain/type/hook/priority/non-empty rules), balanced-brace `ParseNftListTable` parser (unquoted comment stripping, quote tracking, duplicate/unbalanced/unclosed-rule rejection, multi-line rule normalization), and `CompareHostTopology` diffs (`missing`, `failed` -> `HealthDegraded` on `RawError`, `chain_type`, `hook`, `priority`, `policy`, `missing_rule`, `unexpected_rule`, `duplicate_rule`, `rule_order`) in `internal/domain/host_topology.go`.
   - Added validated `nftables_table` / `nftables_chain` fields to `collect.Profile` (`internal/collect/profile_guard.go`), fixed-argv `/usr/sbin/nft list table <family> <name>` collection with default chain `"input"` and redacted `RawError` on parse errors (`internal/collect/host_topology.go`), and `nftables_baseline:` decoding in `internal/inventory/loader.go`.

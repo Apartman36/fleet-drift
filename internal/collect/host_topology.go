@@ -2,8 +2,10 @@ package collect
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 
@@ -20,13 +22,17 @@ func collectHostTopology(ctx context.Context, exec CommandExecutor, prof *Profil
 		return nil, err
 	}
 
-	fstabBytes, err := os.ReadFile("/etc/fstab")
+	var fstabMounts []domain.FstabMount
+	fstabBytes, err := readRegularNoFollowBounded("/etc/fstab")
 	if err != nil {
-		return nil, fmt.Errorf("read /etc/fstab: %w", err)
-	}
-	fstabMounts, err := domain.ParseFstab(string(fstabBytes))
-	if err != nil {
-		return nil, err
+		if !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("read /etc/fstab: %w", err)
+		}
+	} else {
+		fstabMounts, err = domain.ParseFstab(string(fstabBytes))
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	findmntOut, err := exec.Run(ctx, "/usr/bin/findmnt", "-rn", "-o", "TARGET,SOURCE,FSTYPE,OPTIONS")
@@ -49,13 +55,17 @@ func collectHostTopology(ctx context.Context, exec CommandExecutor, prof *Profil
 
 	swapLinks := readDevMapperLinks("/dev/mapper")
 
+	var dockerVolumes []domain.DockerVolume
 	volOut, err := exec.Run(ctx, "/usr/bin/docker", "volume", "ls", "--format", "{{.Name}}\t{{.Driver}}")
 	if err != nil {
-		return nil, fmt.Errorf("docker volume ls: %w", err)
-	}
-	dockerVolumes, err := domain.ParseDockerVolumes(string(volOut))
-	if err != nil {
-		return nil, err
+		if !isBinaryNotFound(err) {
+			return nil, fmt.Errorf("docker volume ls: %w", err)
+		}
+	} else {
+		dockerVolumes, err = domain.ParseDockerVolumes(string(volOut))
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	for i := range fstabMounts {
@@ -109,6 +119,24 @@ func collectHostTopology(ctx context.Context, exec CommandExecutor, prof *Profil
 		SwapLinks:     swapLinks,
 		DockerVolumes: dockerVolumes,
 	}, nil
+}
+
+func isBinaryNotFound(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	var execErr *exec.Error
+	if errors.As(err, &execErr) && errors.Is(execErr.Err, exec.ErrNotFound) {
+		return true
+	}
+	var pathErr *os.PathError
+	if errors.As(err, &pathErr) && errors.Is(pathErr.Err, os.ErrNotExist) {
+		return true
+	}
+	return false
 }
 
 func readDevMapperLinks(dir string) map[string]string {
