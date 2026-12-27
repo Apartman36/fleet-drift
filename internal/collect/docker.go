@@ -53,9 +53,22 @@ func collectDocker(ctx context.Context, exec CommandExecutor) (*domain.DockerSna
 	args := make([]string, 0, 3+len(ids))
 	args = append(args, "inspect", "--format", dockerInspectFormat)
 	args = append(args, ids...)
-	inspOut, err := exec.Run(ctx, "/usr/bin/docker", args...)
-	if err != nil {
-		return nil, fmt.Errorf("docker inspect: %w", err)
+	var inspOut []byte
+	if se, ok := exec.(StatusExecutor); ok {
+		stdout, stderr, rc, runErr := se.RunWithStatus(ctx, "/usr/bin/docker", args...)
+		if runErr != nil {
+			return nil, fmt.Errorf("docker inspect: %w", runErr)
+		}
+		if rc != 0 && !isDockerInspectVanishedOnly(string(stderr)) {
+			return nil, fmt.Errorf("docker inspect exited %d (stderr: %s)", rc, domain.Redact(strings.TrimSpace(string(stderr))))
+		}
+		inspOut = stdout
+	} else {
+		var err error
+		inspOut, err = exec.Run(ctx, "/usr/bin/docker", args...)
+		if err != nil {
+			return nil, fmt.Errorf("docker inspect: %w", err)
+		}
 	}
 
 	containers := make([]domain.DockerContainerActual, 0, len(ids))
@@ -86,4 +99,27 @@ func collectDocker(ctx context.Context, exec CommandExecutor) (*domain.DockerSna
 		return strings.Compare(a.Name, b.Name)
 	})
 	return &domain.DockerSnapshot{Containers: containers}, nil
+}
+
+// isDockerInspectVanishedOnly returns true when docker inspect stderr contains only
+// ephemeral container disappearance errors ("No such object" / "No such container").
+func isDockerInspectVanishedOnly(stderr string) bool {
+	trimmed := strings.TrimSpace(stderr)
+	if trimmed == "" {
+		return false
+	}
+	found := false
+	for _, rawLine := range strings.Split(trimmed, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		lower := strings.ToLower(line)
+		if strings.Contains(lower, "no such object") || strings.Contains(lower, "no such container") {
+			found = true
+			continue
+		}
+		return false
+	}
+	return found
 }

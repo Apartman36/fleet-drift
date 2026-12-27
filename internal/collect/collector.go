@@ -22,7 +22,36 @@ import (
 const (
 	defaultCommandTimeout   = 30 * time.Second
 	maxConcurrentCollectors = 9
+	maxCommandStdoutBytes   = 16 << 20 // 16 MiB bound for subprocess stdout
+	maxCommandStderrBytes   = 1 << 20  // 1 MiB bound for subprocess stderr
 )
+
+type limitedBuffer struct {
+	buf      bytes.Buffer
+	limit    int
+	exceeded bool
+}
+
+func (l *limitedBuffer) Write(p []byte) (int, error) {
+	if l.limit <= 0 {
+		return l.buf.Write(p)
+	}
+	remaining := l.limit - l.buf.Len()
+	if remaining <= 0 {
+		l.exceeded = true
+		return len(p), nil
+	}
+	if len(p) > remaining {
+		l.exceeded = true
+		_, _ = l.buf.Write(p[:remaining])
+		return len(p), nil
+	}
+	return l.buf.Write(p)
+}
+
+func cLocaleEnv() []string {
+	return append(os.Environ(), "LC_ALL=C", "LANG=C")
+}
 
 // CommandExecutor executes one fixed-argv command without a shell.
 type CommandExecutor interface {
@@ -55,13 +84,19 @@ func (e *ExecRunner) Run(ctx context.Context, name string, args ...string) ([]by
 	defer cancel()
 
 	cmd := exec.CommandContext(cmdCtx, name, args...)
-	var errBuf bytes.Buffer
-	cmd.Stderr = &errBuf
-	out, err := cmd.Output()
+	cmd.Env = cLocaleEnv()
+	outBuf := &limitedBuffer{limit: maxCommandStdoutBytes}
+	errBuf := &limitedBuffer{limit: maxCommandStderrBytes}
+	cmd.Stdout = outBuf
+	cmd.Stderr = errBuf
+	err := cmd.Run()
 	if err != nil {
-		return nil, fmt.Errorf("command %s failed: %w (stderr: %s)", name, err, domain.Redact(strings.TrimSpace(errBuf.String())))
+		return nil, fmt.Errorf("command %s failed: %w (stderr: %s)", name, err, domain.Redact(strings.TrimSpace(errBuf.buf.String())))
 	}
-	return out, nil
+	if outBuf.exceeded {
+		return nil, fmt.Errorf("command %s stdout exceeded %d byte safety limit", name, maxCommandStdoutBytes)
+	}
+	return outBuf.buf.Bytes(), nil
 }
 
 // RunWithStatus executes name with args directly and returns stdout, stderr, and exit code.
@@ -74,18 +109,26 @@ func (e *ExecRunner) RunWithStatus(ctx context.Context, name string, args ...str
 	defer cancel()
 
 	cmd := exec.CommandContext(cmdCtx, name, args...)
-	var outBuf, errBuf bytes.Buffer
-	cmd.Stdout = &outBuf
-	cmd.Stderr = &errBuf
+	cmd.Env = cLocaleEnv()
+	outBuf := &limitedBuffer{limit: maxCommandStdoutBytes}
+	errBuf := &limitedBuffer{limit: maxCommandStderrBytes}
+	cmd.Stdout = outBuf
+	cmd.Stderr = errBuf
 	err := cmd.Run()
 	if err == nil {
-		return outBuf.Bytes(), errBuf.Bytes(), 0, nil
+		if outBuf.exceeded {
+			return nil, errBuf.buf.Bytes(), -1, fmt.Errorf("command %s stdout exceeded %d byte safety limit", name, maxCommandStdoutBytes)
+		}
+		return outBuf.buf.Bytes(), errBuf.buf.Bytes(), 0, nil
 	}
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
-		return outBuf.Bytes(), errBuf.Bytes(), exitErr.ExitCode(), nil
+		if outBuf.exceeded {
+			return nil, errBuf.buf.Bytes(), exitErr.ExitCode(), fmt.Errorf("command %s stdout exceeded %d byte safety limit", name, maxCommandStdoutBytes)
+		}
+		return outBuf.buf.Bytes(), errBuf.buf.Bytes(), exitErr.ExitCode(), nil
 	}
-	return outBuf.Bytes(), errBuf.Bytes(), -1, fmt.Errorf("command %s failed: %w", name, err)
+	return outBuf.buf.Bytes(), errBuf.buf.Bytes(), -1, fmt.Errorf("command %s failed: %w", name, err)
 }
 
 // Collector gathers read-only JSON v1 snapshots for one or more domains.

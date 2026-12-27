@@ -2,6 +2,7 @@ package collect
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -95,12 +96,15 @@ func readAptDir(dir, requiredSuffix string, isPrefs bool) (map[string]string, er
 			}
 		}
 		full := filepath.Join(dir, name)
-		info, err := os.Stat(full)
-		if err != nil || !info.Mode().IsRegular() {
+		linfo, err := os.Lstat(full)
+		if err != nil || !linfo.Mode().IsRegular() {
 			continue
 		}
-		data, err := os.ReadFile(full)
+		data, err := readRegularNoFollowBounded(full)
 		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
 			return nil, fmt.Errorf("read %q: %w", full, err)
 		}
 		out[name] = domain.Redact(string(data))
@@ -116,7 +120,15 @@ func parseAptSecurityUpgradables(simOutput string) []string {
 		if !strings.HasPrefix(line, "Inst ") {
 			continue
 		}
-		if !strings.Contains(strings.ToLower(line), "security") {
+		// Match "security" only in the parenthesized candidate/origin metadata,
+		// not in the package name itself (e.g. libsecurity-perl).
+		openIdx := strings.IndexByte(line, '(')
+		closeIdx := strings.LastIndexByte(line, ')')
+		if openIdx < 0 || closeIdx <= openIdx {
+			continue
+		}
+		originMeta := strings.ToLower(line[openIdx+1 : closeIdx])
+		if !strings.Contains(originMeta, "security") {
 			continue
 		}
 		fields := strings.Fields(line)

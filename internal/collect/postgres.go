@@ -34,6 +34,15 @@ const (
 		"JOIN pg_roles r_member ON r_member.oid = m.member " +
 		"JOIN pg_roles r_grantor ON r_grantor.oid = m.grantor " +
 		"ORDER BY r_role.rolname, r_member.rolname;"
+	// PostgreSQL 12-15 lack pg_auth_members.inherit_option and set_option (added in PG 16).
+	pgSQLAuthMembersLegacy = pgSQLPrefix +
+		"SELECT r_role.rolname, r_member.rolname, r_grantor.rolname, " +
+		"m.admin_option, r_member.rolinherit, true " +
+		"FROM pg_auth_members m " +
+		"JOIN pg_roles r_role ON r_role.oid = m.roleid " +
+		"JOIN pg_roles r_member ON r_member.oid = m.member " +
+		"JOIN pg_roles r_grantor ON r_grantor.oid = m.grantor " +
+		"ORDER BY r_role.rolname, r_member.rolname;"
 )
 
 type pgFS struct {
@@ -46,7 +55,7 @@ func defaultPGFS() pgFS {
 	return pgFS{
 		etcBase:  "/etc/postgresql",
 		readDir:  os.ReadDir,
-		readFile: os.ReadFile,
+		readFile: readRegularNoFollowBounded,
 	}
 }
 
@@ -86,7 +95,17 @@ func collectPostgresWithFS(ctx context.Context, exec CommandExecutor, prof *Prof
 			Roles:       make(map[string]domain.PGRoleActual),
 		}
 
-		if stateOut, stateErr := exec.Run(ctx, "/usr/bin/systemctl", "is-active", svc); stateErr != nil {
+		if se, ok := exec.(StatusExecutor); ok {
+			stateOut, _, _, stateErr := se.RunWithStatus(ctx, "/usr/bin/systemctl", "is-active", svc)
+			if stateErr != nil {
+				actual.ActiveState = "inactive"
+			} else {
+				actual.ActiveState = strings.TrimSpace(string(stateOut))
+				if actual.ActiveState == "" {
+					actual.ActiveState = "inactive"
+				}
+			}
+		} else if stateOut, stateErr := exec.Run(ctx, "/usr/bin/systemctl", "is-active", svc); stateErr != nil {
 			actual.ActiveState = strings.TrimSpace(string(stateOut))
 			if actual.ActiveState == "" {
 				actual.ActiveState = "inactive"
@@ -133,7 +152,7 @@ func collectPostgresWithFS(ctx context.Context, exec CommandExecutor, prof *Prof
 		}
 
 		if actual.Error == "" {
-			if err := queryPostgresCluster(ctx, exec, cluster.Port, &actual); err != nil {
+			if err := queryPostgresCluster(ctx, exec, cluster.PGVersion, cluster.Port, &actual); err != nil {
 				actual.Reachable = false
 				actual.Error = domain.Redact(err.Error())
 			} else {
@@ -189,7 +208,7 @@ func runPGQuery(ctx context.Context, exec CommandExecutor, port int, query strin
 	return rows, nil
 }
 
-func queryPostgresCluster(ctx context.Context, exec CommandExecutor, port int, actual *domain.PostgresClusterActual) error {
+func queryPostgresCluster(ctx context.Context, exec CommandExecutor, pgVersion, port int, actual *domain.PostgresClusterActual) error {
 	fsRows, err := runPGQuery(ctx, exec, port, pgSQLFileSettings)
 	if err != nil {
 		return fmt.Errorf("query pg_file_settings: %w", err)
@@ -244,7 +263,11 @@ func queryPostgresCluster(ctx context.Context, exec CommandExecutor, port int, a
 		}
 	}
 
-	memberRows, err := runPGQuery(ctx, exec, port, pgSQLAuthMembers)
+	authMembersQuery := pgSQLAuthMembers
+	if pgVersion > 0 && pgVersion < 16 {
+		authMembersQuery = pgSQLAuthMembersLegacy
+	}
+	memberRows, err := runPGQuery(ctx, exec, port, authMembersQuery)
 	if err != nil {
 		return fmt.Errorf("query pg_auth_members: %w", err)
 	}

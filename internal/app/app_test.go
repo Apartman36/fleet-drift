@@ -74,3 +74,28 @@ func TestCheckConcurrentAllDomainsAndRedacts(t *testing.T) {
 		t.Fatalf("expected expired cross-domain ignore to degrade report, got %+v", singleReport)
 	}
 }
+
+func TestCheckDeduplicatesDomainsForPromExposition(t *testing.T) {
+	inv := &domain.TargetInventory{
+		Host: "db-01",
+		Pkg:  &domain.PkgTarget{Packages: []domain.DeclaredPackage{{Name: "nginx", Version: "1.30"}}},
+	}
+	snap := &domain.Snapshot{
+		SchemaVersion: domain.SchemaVersion,
+		Domains:       []domain.Domain{domain.DomainPkg},
+		Pkg: &domain.PkgSnapshot{
+			Packages: []domain.PkgActualPackage{{Name: "nginx", Version: "1.30", Status: "install ok installed"}},
+		},
+	}
+	report, err := Check(context.Background(), inv, &staticRunner{snap: snap}, []domain.Domain{domain.DomainPkg, domain.DomainPkg})
+	if err != nil {
+		t.Fatalf("Check: %v", err)
+	}
+	if len(report.Domains) != 1 {
+		t.Fatalf("expected 1 deduplicated domain result, got %d", len(report.Domains))
+	}
+	prom := FormatReportProm(report)
+	if got := strings.Count(prom, `fleet_drift_sync_status{host="db-01",domain="pkg"}`); got != 1 {
+		t.Fatalf("expected 1 Prometheus series for pkg, got %d:\n%s", got, prom)
+	}
+}

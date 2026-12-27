@@ -2,6 +2,16 @@
 
 ## 2026-12-27
 
+- **P0/P1 Stability, Locale, Security & SSH Hardening** (`@Apartman36`):
+  - Forced `LC_ALL=C` / `LANG=C` and bounded stdout/stderr buffers (`16 MiB` / `1 MiB`) in `collect.ExecRunner` (`internal/collect/collector.go`) so non-English host locales never break `stat`/`systemctl`/`apt-get` parsing and anomalous output cannot OOM the collector.
+  - Fixed PostgreSQL 12–15 compatibility in `internal/collect/postgres.go` by using a legacy `pg_auth_members` query (`r_member.rolinherit`, `true`) when `PGVersion < 16` instead of PG 16+ `inherit_option`/`set_option` columns, and switched `systemctl is-active` to `StatusExecutor.RunWithStatus` so `failed`/`activating` states are preserved instead of overwritten with `"inactive"`.
+  - Allowed `host_topology` (`internal/collect/host_topology.go`) to degrade gracefully when `/usr/bin/docker` or `/etc/fstab` is absent on non-Docker or minimal VM hosts.
+  - Hardened `collectDocker` (`internal/collect/docker.go`) against race conditions when ephemeral containers vanish between `docker ps` and `docker inspect` (tolerating `No such object` stderr while preserving strict failure on daemon errors).
+  - Fixed `nginx` and `pgbouncer` collectors (`internal/collect/nginx.go`, `internal/collect/pgbouncer.go`) to propagate non-`ENOENT` `stat` errors (e.g. `EACCES`, timeouts) via `isStatNotExist` instead of silently treating them as `MISSING`.
+  - Standardized bounded `O_NOFOLLOW|O_NONBLOCK` regular-file reads (`readRegularNoFollowBounded`) across `pkg`, `postgres`, `pgbouncer`, and `host_topology`, closed the pre-open `Lstat`/`OpenRoot` TOCTOU window and added a 1 MiB read cap in `internal/collect/profile_guard.go`.
+  - Fixed `parseAptSecurityUpgradables` (`internal/collect/pkg.go`) to match `"security"` only inside the parenthesized origin/suite metadata rather than package names (e.g. `libsecurity-perl`).
+  - Hardened `SSHRunner` (`internal/transport/ssh.go`) with `-T`, `-n`, `ServerAliveInterval=10`, `ServerAliveCountMax=3`, `ClearAllForwardings=yes`, and bounded `stdout`/`stderr` buffers (`32 MiB` / `1 MiB`).
+  - Deduplicated `domains` in `app.Check` (`internal/app/app.go`) to prevent duplicate `{host,domain}` Prometheus time series.
 - **Host Topology `nftables_baseline` & Generic Package Registry Release** (`@maintainer | #6`):
   - Added `NftablesTarget`, `NftablesActual`, strict `ValidateHostTopology` rules (`policy == "drop"`, table/chain/type/hook/priority/non-empty rules), balanced-brace `ParseNftListTable` parser (unquoted comment stripping, quote tracking, duplicate/unbalanced/unclosed-rule rejection, multi-line rule normalization), and `CompareHostTopology` diffs (`missing`, `failed` -> `HealthDegraded` on `RawError`, `chain_type`, `hook`, `priority`, `policy`, `missing_rule`, `unexpected_rule`, `duplicate_rule`, `rule_order`) in `internal/domain/host_topology.go`.
   - Added validated `nftables_table` / `nftables_chain` fields to `collect.Profile` (`internal/collect/profile_guard.go`), fixed-argv `/usr/sbin/nft list table <family> <name>` collection with default chain `"input"` and redacted `RawError` on parse errors (`internal/collect/host_topology.go`), and `nftables_baseline:` decoding in `internal/inventory/loader.go`.
