@@ -1,0 +1,27 @@
+# Example multi-host fleet manifest for `fleet-drift check --fleet examples/fleet.yml`
+# Relative paths resolve relative to the directory containing this file.
+
+concurrency: 4
+
+hosts:
+  - name: app-01
+    ssh: ci-drift@app-01.example.internal
+    profile: /etc/fleet-drift/app-01.yml
+    inventory: inventory.yml
+    host_topology: host-topology.yml
+    domains: [host_topology, systemd, pkg, docker]
+    timeout: 60s
+
+  - name: db-01
+    ssh: ci-drift@db-01.example.internal
+    profile: /etc/fleet-drift/db-01.yml
+    inventory: inventory.yml
+    domains: [systemd, pkg, postgres, pgbouncer]
+    timeout: 90s
+
+  - name: edge-01
+    ssh: ci-drift@edge-01.example.internal
+    profile: /etc/fleet-drift/edge-01.yml
+    inventory: inventory.yml
+    domains: [pkg, nginx, caddy]
+    timeout: 60s

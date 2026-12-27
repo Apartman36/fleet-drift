@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability (Private Advisory)
+    url: https://github.com/exist-ty/fleet-drift/security/advisories/new
+    about: Please report security issues privately through GitHub Security Advisories.
+  - name: Architecture & Design Docs
+    url: https://github.com/exist-ty/fleet-drift/blob/main/docs/ARCHITECTURE.md
+    about: Read the JSON v1 schema, Clean Architecture layers, and security boundaries.

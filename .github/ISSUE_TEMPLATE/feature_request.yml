@@ -1,0 +1,42 @@
+name: Feature Request
+description: Propose a new drift domain, collector check, or CLI improvement
+title: "[feat]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        `fleet-drift` stays strictly read-only, single-binary, and minimal-dependency. Please describe how your proposal fits those constraints.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem statement
+      description: What drift, outage, or policy gap are you trying to catch?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Include target domain, YAML schema keys (if any), and read-only collector commands/files.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: read_only
+    attributes:
+      label: Security impact
+      options:
+        - Strictly read-only, no new secrets read
+        - Reads metadata/stat only for sensitive files
+        - Needs maintainer security review
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Existing collectors, `drift_ignores`, or external checks considered instead.

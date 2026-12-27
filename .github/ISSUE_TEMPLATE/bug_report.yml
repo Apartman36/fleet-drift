@@ -1,0 +1,75 @@
+name: Bug Report
+description: Report a bug, unexpected drift result, or collector failure in fleet-drift
+title: "[bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please redact all real hostnames, internal IP addresses, credentials, and private keys before submitting.
+        For security vulnerabilities, open a private [Security Advisory](https://github.com/exist-ty/fleet-drift/security/advisories/new) instead.
+
+  - type: input
+    id: version
+    attributes:
+      label: fleet-drift version
+      description: Output of `fleet-drift version`
+      placeholder: fleet-drift v0.3.0 (commit=..., date=..., schema=v1)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: domain
+    attributes:
+      label: Affected domain / component
+      options:
+        - host_topology
+        - systemd
+        - pkg
+        - docker
+        - postgres
+        - pgbouncer
+        - nginx
+        - server_configs
+        - caddy
+        - fleet / CLI
+        - transport / SSH
+        - profile guard
+        - documentation
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: OS & runtime environment
+      description: Linux distro/version, architecture, sudo/sudo-rs version, Go version (if built from source)
+      placeholder: Debian 13 (amd64), sudo-rs 0.2.x, Go 1.27.x
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Exact command and minimal sanitized YAML / snapshot fixture
+      placeholder: |
+        1. Run `fleet-drift check --inventory ... --snapshot ...`
+        2. Observe exit code / output
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior / sanitized output
+      render: shell
+    validations:
+      required: true

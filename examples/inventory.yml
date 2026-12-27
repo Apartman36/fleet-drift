@@ -1,0 +1,74 @@
+# Example host_vars declarative baseline for fleet-drift (app-01)
+# All values are synthetic documentation examples.
+
+systemd_slices:
+  - name: app-workload.slice
+    cpu_weight: 100
+    io_weight: 100
+    memory_high: 3G
+    memory_max: 4G
+    memory_swap_max: 0
+    cpu_accounting: true
+    io_accounting: true
+    memory_accounting: true
+
+systemd_units:
+  - name: node_exporter.service
+    slice: app-workload.slice
+    manage_slice: true
+    manage_restart: true
+    manage_no_new_privileges: true
+    memory_high: 256M
+    memory_max: 512M
+    tasks_max: 64
+    timeout_stop_sec: 15s
+    restart: on-failure
+    active_state: active
+    sub_state: running
+    no_new_privileges: true
+    security_profile: metrics-reader
+
+apt_repos:
+  - name: debian-security.sources
+    types: deb
+    uris: https://deb.debian.org/debian-security
+    suites: trixie-security
+    components: main
+    architectures: amd64
+    signed_by: /usr/share/keyrings/debian-archive-keyring.gpg
+
+apt_pins:
+  - name: 10-hold-postgres-major
+    stanzas:
+      - package: postgresql-17
+        pin: version 17.*
+        pin_priority: 1001
+
+declared_packages:
+  openssh-server: 1:10.0p1-5
+  nftables: 1.1.1-1
+  caddy: 2.9.1-1
+
+docker:
+  containers:
+    - name: api
+      image: ghcr.io/example/api:1.4.2@sha256:0000000000000000000000000000000000000000000000000000000000000000
+      require_digest_pin: true
+      expected_state: running
+      require_healthcheck: true
+      expected_health: healthy
+      restart_policy: unless-stopped
+      memory_bytes: 536870912
+      memory_swap_bytes: 536870912
+      nano_cpus: 1000000000
+      pids_limit: 256
+      cgroup_parent: app-workload.slice
+      oom_score_adj: 0
+      stop_timeout_seconds: 30
+
+# Dated exceptions require both a reason and an inclusive UTC YYYY-MM-DD expiry.
+drift_ignores:
+  - key: pkg/package/nftables
+    field: version
+    reason: Staged maintenance window for minor security bump
+    expires: "2027-06-30"

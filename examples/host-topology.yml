@@ -1,0 +1,93 @@
+# Example host_topology declarative baseline for fleet-drift (app-01)
+# Strictly read-only audit manifest (host_topology_apply_live must stay false).
+
+host_topology_apply_live: false
+
+host_topology:
+  ports_baseline:
+    lan_ips:
+      - 10.0.10.20
+    public:
+      - port: 443
+        addr: 203.0.113.10
+        process: caddy
+        note: Public HTTPS reverse proxy
+    wildcard:
+      - port: 22
+        addr: 0.0.0.0
+        process: sshd
+        note: Key-only SSH protected by nftables
+    lan:
+      - port: 9100
+        addr: 10.0.10.20
+        process: node_exporter
+        note: Prometheus scrape endpoint on private VLAN
+    loopback:
+      - port: 8080
+        addr: 127.0.0.1
+        process: api
+        note: Local application upstream
+
+  nftables_baseline:
+    table: inet filter
+    chain: input
+    chain_type: filter
+    hook: input
+    priority: "0"
+    policy: drop
+    rules:
+      - iifname "lo" accept
+      - ct state established,related accept
+      - ct state invalid drop
+      - tcp dport 22 ip saddr 10.0.10.0/24 accept
+      - tcp dport 443 accept
+      - tcp dport 9100 ip saddr 10.0.10.5 accept
+
+  storage_baseline:
+    fstab_mounts:
+      - target: /
+        source: UUID=00000000-0000-4000-8000-000000000001
+        fstype: ext4
+        options: errors=remount-ro
+      - target: /srv/data
+        source: UUID=00000000-0000-4000-8000-000000000002
+        fstype: ext4
+        options: defaults,noatime
+    excluded_fstypes:
+      - tmpfs
+      - devtmpfs
+      - proc
+      - sysfs
+      - cgroup2
+      - overlay
+    excluded_target_prefixes:
+      - /proc
+      - /sys
+      - /dev
+      - /run
+      - /var/lib/docker/overlay2
+    live_mounts:
+      - target: /
+        source: /dev/nvme0n1p2
+        fstype: ext4
+        required_options:
+          - rw
+      - target: /srv/data
+        source: /dev/nvme1n1p1
+        fstype: ext4
+        required_options:
+          - rw
+          - noatime
+    swap_devices:
+      - name: /swapfile
+        type: file
+        min_size_gib: 4
+        nominal_size_gib: 4
+        note: Fixed swapfile fallback
+    docker_volumes:
+      - name: api_cache
+        driver: local
+        lifecycle: active
+        owner_container: api
+        mount_dest: /var/cache/api
+        anonymous: false

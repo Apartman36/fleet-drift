@@ -1,0 +1,37 @@
+# Example root-owned collector profile installed at /etc/fleet-drift/app-01.yml
+# Required permissions on managed hosts:
+#   /etc/fleet-drift          0750 root:root (real dir, not symlink)
+#   /etc/fleet-drift/app-01.yml 0640 root:root (regular file, not symlink)
+
+lan_ips:
+  - 10.0.10.20
+
+excluded_fstypes:
+  - tmpfs
+  - devtmpfs
+  - proc
+  - sysfs
+  - cgroup2
+  - overlay
+
+excluded_target_prefixes:
+  - /proc
+  - /sys
+  - /dev
+  - /run
+  - /var/lib/docker/overlay2
+
+nftables_table: inet filter
+nftables_chain: input
+
+systemd_units:
+  - app-workload.slice
+  - node_exporter.service
+
+caddy:
+  conf_dir: /etc/caddy
+  main_config: /etc/caddy/Caddyfile
+  managed_files:
+    - /etc/caddy/Caddyfile
+  tls_certs:
+    - /etc/caddy/certs/public-example.crt

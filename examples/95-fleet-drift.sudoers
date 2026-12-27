@@ -1,0 +1,22 @@
+# /etc/sudoers.d/95-fleet-drift  (0440 root:root)
+#
+# Least-privilege sudoers policy for the read-only fleet-drift collector.
+# Compatible with both classic sudo and sudo-rs (no wildcards, exact fixed argv).
+# Validate with `visudo -cf /etc/sudoers.d/95-fleet-drift` before deploying.
+#
+# Prerequisites on each managed host:
+#   install -o root -g root -m 0750 fleet-drift /usr/local/sbin/fleet-drift
+#   install -o root -g root -m 0750 -d /etc/fleet-drift
+#   install -o root -g root -m 0640 app-01.yml /etc/fleet-drift/app-01.yml
+#
+# Keep `Defaults!/usr/local/sbin/fleet-drift !setenv` so caller environment variables cannot
+# affect collector behavior. Add one exact rule per allowed domain selection
+# and host profile used by SSHRunner.
+
+Defaults!/usr/local/sbin/fleet-drift !setenv, secure_path="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+# Full-host collection with a pinned root-owned profile (exact argv match)
+ci-drift ALL=(root) NOPASSWD: /usr/local/sbin/fleet-drift collect --domain all --profile /etc/fleet-drift/app-01.yml
+
+# Subset-domain collection example (match your fleet.yml `domains:` order exactly)
+ci-drift ALL=(root) NOPASSWD: /usr/local/sbin/fleet-drift collect --domain host_topology\,systemd\,pkg\,docker --profile /etc/fleet-drift/app-01.yml
