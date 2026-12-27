@@ -2,6 +2,8 @@
 
 ## 2026-12-27
 
+- **Docker 29 Optional Inspect Key Guard** (`@maintainer | #5`):
+  - Guarded optional `docker inspect --format` fields (`Health`, `MemorySwap`, `PidsLimit`, `CgroupParent`, `OomScoreAdj`, `StopTimeout`) with `index` in `internal/collect/docker.go` so Docker 29 `map[string]any` evaluation succeeds when containers omit those keys. Added strict `missingkey=error` template regression test (`TestDockerInspectFormatMissingOptionalKeys`).
 - **Host Topology Multi-Schema Adapter & Non-Blocking Userlist Open** (`@maintainer | #4`):
   - Added multi-schema `host_topology` support in `internal/domain/host_topology.go` and `internal/inventory/loader.go`: accepts both `addr`/`process` and `bind_addr`/`expected_process` (rejecting conflicts), strips `%iface` zone suffixes (e.g. `127.0.0.53%lo`) during validation/classification/matching, adds `ScopeWildcard` (`0.0.0.0`, `::`, `*`) with canonical matching against `ss -tlnp`, adds float `min_size_gib` / `nominal_size_gib` with `MinSizeBytes` computation (rejecting negative/`NaN`/`Inf` and `min_size_gb` conflicts), validates `docker_volumes` lifecycle values (`active`, `rollback_retained`, `unmounted_review`) plus nullable `owner_container`/`anonymous`/`retain_until`, and ignores unrelated sibling sections under `host_topology:`.
   - Added `syscall.O_NONBLOCK` to `readUserlistMetadataOnly` in `internal/collect/pgbouncer.go` (matching `server_configs.go`) with a FIFO non-blocking regression test.

@@ -1,14 +1,18 @@
 package collect
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"text/template"
 	"time"
 
 	"github.com/exist-ty/fleet-drift/internal/domain"
@@ -450,4 +454,56 @@ func TestCollectorConcurrentCancelAndDedup(t *testing.T) {
 			t.Fatalf("expected deduplicated snap.Domains=[pkg], got %v", snap.Domains)
 		}
 	})
+}
+
+func TestDockerInspectFormatMissingOptionalKeys(t *testing.T) {
+	tmpl, err := template.New("inspect").
+		Option("missingkey=error").
+		Funcs(template.FuncMap{
+			"json": func(v any) (string, error) {
+				b, err := json.Marshal(v)
+				return string(b), err
+			},
+		}).
+		Parse(DockerInspectFormat())
+	if err != nil {
+		t.Fatalf("parse DockerInspectFormat: %v", err)
+	}
+
+	// Simulate Docker 29 map[string]any payload where Health, StopTimeout, PidsLimit,
+	// MemorySwap, CgroupParent, and OomScoreAdj keys are all absent.
+	payload := map[string]any{
+		"Id":   "1234567890abcdef",
+		"Name": "/app-1",
+		"Config": map[string]any{
+			"Image": "nginx:1.30@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+		},
+		"State": map[string]any{
+			"Status": "running",
+		},
+		"HostConfig": map[string]any{
+			"RestartPolicy": map[string]any{"Name": "unless-stopped"},
+			"Memory":        int64(536870912),
+			"NanoCpus":      int64(0),
+		},
+	}
+
+	var buf bytes.Buffer
+	if err := tmpl.Execute(&buf, payload); err != nil {
+		t.Fatalf("execute template with missing optional keys: %v", err)
+	}
+
+	var actual domain.DockerContainerActual
+	dec := json.NewDecoder(&buf)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&actual); err != nil {
+		t.Fatalf("decode rendered JSON: %v (raw: %s)", err, buf.String())
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		t.Fatalf("unexpected trailing data in rendered JSON")
+	}
+	if actual.Health != "" || actual.PidsLimit != nil || actual.StopTimeoutSeconds != nil || actual.MemoryBytes != 536870912 {
+		t.Fatalf("unexpected decoded values: %+v", actual)
+	}
 }

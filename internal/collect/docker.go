@@ -14,7 +14,7 @@ import (
 
 // dockerInspectFormat is the FIXED safe Go template passed to `docker inspect`.
 // It intentionally excludes .Config.Env, .Mounts, .HostConfig.Binds, and raw inspect dumps.
-const dockerInspectFormat = `{"id":{{json .Id}},"name":{{json .Name}},"image":{{json .Config.Image}},"state":{{json .State.Status}},"status":{{json .State.Status}},"health":{{if .State.Health}}{{json .State.Health.Status}}{{else}}""{{end}},"restart_policy":{{json .HostConfig.RestartPolicy.Name}},"memory_bytes":{{json .HostConfig.Memory}},"memory_swap_bytes":{{json .HostConfig.MemorySwap}},"nano_cpus":{{json .HostConfig.NanoCpus}},"pids_limit":{{json .HostConfig.PidsLimit}},"cgroup_parent":{{json .HostConfig.CgroupParent}},"oom_score_adj":{{json .HostConfig.OomScoreAdj}},"stop_timeout_seconds":{{json .Config.StopTimeout}}}`
+const dockerInspectFormat = `{"id":{{json .Id}},"name":{{json .Name}},"image":{{json .Config.Image}},"state":{{json .State.Status}},"status":{{json .State.Status}},"health":{{with index .State "Health"}}{{json .Status}}{{else}}""{{end}},"restart_policy":{{json .HostConfig.RestartPolicy.Name}},"memory_bytes":{{json .HostConfig.Memory}},"memory_swap_bytes":{{with index .HostConfig "MemorySwap"}}{{json .}}{{else}}0{{end}},"nano_cpus":{{json .HostConfig.NanoCpus}},"pids_limit":{{with index .HostConfig "PidsLimit"}}{{json .}}{{else}}null{{end}},"cgroup_parent":{{with index .HostConfig "CgroupParent"}}{{json .}}{{else}}""{{end}},"oom_score_adj":{{with index .HostConfig "OomScoreAdj"}}{{json .}}{{else}}0{{end}},"stop_timeout_seconds":{{with index .Config "StopTimeout"}}{{json .}}{{else}}null{{end}}}`
 
 var containerIDRe = regexp.MustCompile(`^[0-9a-f]{12,64}$`)
 
