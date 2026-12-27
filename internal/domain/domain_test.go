@@ -335,6 +335,253 @@ LISTEN 0 511 127.0.0.1:6379 0.0.0.0:* users:(("redis-server",pid=30,fd=8))
 	}
 }
 
+func TestHostTopologyNftablesParseValidateAndCompare(t *testing.T) {
+	baseRules := []string{
+		`iifname "lo" accept`,
+		`ct state established,related accept`,
+		`ct state invalid drop`,
+		`ip protocol icmp accept`,
+		`ip6 nexthdr ipv6-icmp accept`,
+		`iifname "docker0" accept`,
+		`iifname "br-*" accept`,
+		`iifname "eth0" udp sport 67 udp dport 68 accept`,
+		`iifname "eth0" udp sport 547 udp dport 546 accept`,
+		`tcp dport 22 accept`,
+		`tcp dport { 80, 443 } accept`,
+		`udp dport 443 accept`,
+		`ip saddr { 192.0.2.10, 192.0.2.11, 192.0.2.12 } tcp dport 10050 accept`,
+	}
+	target := &HostTopologyTarget{
+		FstabMounts: []FstabMount{{Target: "/", Source: "/dev/sda1", FSType: "ext4", Options: "defaults"}},
+		LiveMounts:  []LiveMount{{Target: "/", Source: "/dev/sda1", FSType: "ext4", RequiredOptions: []string{"rw"}}},
+		Nftables: &NftablesTarget{
+			Table:     "inet host_firewall",
+			Chain:     "input",
+			ChainType: "filter",
+			Hook:      "input",
+			Priority:  "filter",
+			Policy:    "drop",
+			Rules:     baseRules,
+		},
+	}
+	if issues := ValidateHostTopology(target); len(issues) != 0 {
+		t.Fatalf("unexpected validation issues: %v", issues)
+	}
+
+	rawTable := `
+# top-level comment
+table inet host_firewall { # handle 1
+	chain forward {
+		type filter hook forward priority filter; policy accept;
+		drop
+	}
+
+	chain input { # base chain
+		type filter hook input priority filter; policy drop; # enforce default drop
+		iifname "lo"   accept; # loopback
+		ct state established,related accept
+		ct state invalid drop
+		ip protocol icmp accept
+		ip6 nexthdr ipv6-icmp accept
+		iifname "docker0" accept
+		iifname "br-*" accept
+		# dhcp
+		iifname "eth0" udp sport 67 udp dport 68 accept
+		iifname "eth0" udp sport 547 udp dport 546 accept
+		tcp dport 22 accept ;
+		tcp dport { 80, 443 } accept
+		udp dport 443 accept
+		ip saddr {
+			192.0.2.10, 192.0.2.11, 192.0.2.12
+		} tcp dport 10050 accept;
+	}
+}
+`
+	parsed, err := ParseNftListTable(rawTable, "inet host_firewall", "input")
+	if err != nil {
+		t.Fatalf("ParseNftListTable valid: %v", err)
+	}
+	if parsed.ChainType != "filter" || parsed.Hook != "input" || parsed.Priority != "filter" || parsed.Policy != "drop" {
+		t.Fatalf("unexpected base-chain header: %+v", parsed)
+	}
+	if len(parsed.Rules) != len(baseRules) {
+		t.Fatalf("expected %d rules, got %d: %#v", len(baseRules), len(parsed.Rules), parsed.Rules)
+	}
+
+	cleanSnap := &HostTopologySnapshot{
+		FstabMounts: target.FstabMounts,
+		LiveMounts:  []LiveMountActual{{Target: "/", Source: "/dev/sda1", FSType: "ext4", Options: []string{"rw"}}},
+		Nftables:    parsed,
+	}
+	cleanRes := CompareHostTopology(target, cleanSnap)
+	if cleanRes.HasDrift() {
+		t.Fatalf("expected zero drift for matching nftables baseline, got %+v", cleanRes.Diffs)
+	}
+	if cleanRes.Matched != 3 {
+		t.Fatalf("expected 3 matched items (fstab + live + nftables), got %d", cleanRes.Matched)
+	}
+
+	// Optional trailing semicolon and preserved spaces/# inside quotes.
+	quotedRaw := `
+table inet host_firewall {
+	chain input {
+		type filter hook input priority filter; policy drop
+		log prefix "drop   #tag"   drop ;
+	}
+}
+`
+	quoted, err := ParseNftListTable(quotedRaw, "inet host_firewall", "input")
+	if err != nil {
+		t.Fatalf("ParseNftListTable quoted: %v", err)
+	}
+	if len(quoted.Rules) != 1 || quoted.Rules[0] != `log prefix "drop   #tag" drop` {
+		t.Fatalf("unexpected normalized quoted rule: %#v", quoted.Rules)
+	}
+
+	// Parser failure cases.
+	badInputs := []struct {
+		name  string
+		raw   string
+		table string
+		chain string
+	}{
+		{"invalid_table_arg", rawTable, "bad;table", "input"},
+		{"invalid_chain_arg", rawTable, "inet host_firewall", "in;put"},
+		{"unterminated_quote", "table inet host_firewall {\n chain input {\n type filter hook input priority filter; policy drop;\n log prefix \"oops\n }\n}\n", "inet host_firewall", "input"},
+		{"unbalanced_open_brace", "table inet host_firewall {\n chain input {\n type filter hook input priority filter; policy drop;\n}\n", "inet host_firewall", "input"},
+		{"unbalanced_close_brace", "table inet host_firewall {\n chain input {\n type filter hook input priority filter; policy drop;\n }\n}\n}\n", "inet host_firewall", "input"},
+		{"duplicate_table", "table inet host_firewall {\n chain input {\n type filter hook input priority filter; policy drop;\n }\n}\ntable inet host_firewall {\n chain input {\n type filter hook input priority filter; policy drop;\n }\n}\n", "inet host_firewall", "input"},
+		{"duplicate_chain", "table inet host_firewall {\n chain input {\n type filter hook input priority filter; policy drop;\n }\n chain input {\n type filter hook input priority filter; policy drop;\n }\n}\n", "inet host_firewall", "input"},
+		{"duplicate_base_header", "table inet host_firewall {\n chain input {\n type filter hook input priority filter; policy drop;\n type filter hook input priority filter; policy drop;\n }\n}\n", "inet host_firewall", "input"},
+		{"malformed_base_header", "table inet host_firewall {\n chain input {\n type filter hook input priority;\n }\n}\n", "inet host_firewall", "input"},
+		{"unclosed_multiline_rule", "table inet host_firewall {\n chain input {\n type filter hook input priority filter; policy drop;\n ip saddr {\n }\n}\n", "inet host_firewall", "input"},
+		{"missing_table", "table inet other {\n chain input {\n type filter hook input priority filter; policy drop;\n }\n}\n", "inet host_firewall", "input"},
+		{"missing_chain", "table inet host_firewall {\n chain output {\n type filter hook output priority filter; policy drop;\n }\n}\n", "inet host_firewall", "input"},
+		{"missing_base_header", "table inet host_firewall {\n chain input {\n tcp dport 22 accept\n }\n}\n", "inet host_firewall", "input"},
+	}
+	for _, tc := range badInputs {
+		t.Run("parse_err/"+tc.name, func(t *testing.T) {
+			if _, err := ParseNftListTable(tc.raw, tc.table, tc.chain); err == nil {
+				t.Fatalf("expected ParseNftListTable error for %s", tc.name)
+			}
+		})
+	}
+
+	// Validation rejects leading '-' or '.' in table/chain names (e.g. option injection).
+	for _, badTbl := range []string{"inet --help", "inet -fw", "inet .hidden"} {
+		if IsValidNftablesTable(badTbl) {
+			t.Errorf("expected IsValidNftablesTable(%q) == false", badTbl)
+		}
+	}
+	for _, badCh := range []string{"--help", "-input", ".input"} {
+		if IsValidNftablesChain(badCh) {
+			t.Errorf("expected IsValidNftablesChain(%q) == false", badCh)
+		}
+	}
+
+	// Validation rejects policy accept and invalid fields.
+	badVal := *target
+	badVal.Nftables = &NftablesTarget{
+		Table:     "badfamily fw",
+		Chain:     "bad chain",
+		ChainType: "raw",
+		Hook:      "bogus",
+		Priority:  "filter;drop",
+		Policy:    "accept",
+		Rules:     []string{"   "},
+	}
+	valIssues := ValidateHostTopology(&badVal)
+	if len(valIssues) != 7 {
+		t.Fatalf("expected 7 nftables validation issues, got %d: %v", len(valIssues), valIssues)
+	}
+	emptyRules := *target
+	emptyRules.Nftables = &NftablesTarget{
+		Table: "inet host_firewall", Chain: "input", ChainType: "filter", Hook: "input", Priority: "filter", Policy: "drop",
+	}
+	if issues := ValidateHostTopology(&emptyRules); len(issues) != 1 {
+		t.Fatalf("expected 1 issue for empty nftables rules, got %v", issues)
+	}
+
+	// Compare: missing nftables snapshot.
+	missingSnap := *cleanSnap
+	missingSnap.Nftables = nil
+	missingRes := CompareHostTopology(target, &missingSnap)
+	if len(missingRes.Diffs) != 1 || missingRes.Diffs[0].Section != "nftables" ||
+		missingRes.Diffs[0].Target != "inet host_firewall.input" || missingRes.Diffs[0].Status != "missing" {
+		t.Fatalf("unexpected missing nftables diff: %+v", missingRes.Diffs)
+	}
+
+	// Compare: RawError -> failed + HealthDegraded.
+	errSnap := *cleanSnap
+	errSnap.Nftables = &NftablesActual{Table: "inet host_firewall", Chain: "input", RawError: "unbalanced braces"}
+	errRes := CompareHostTopology(target, &errSnap)
+	if errRes.HealthStatus != HealthDegraded || len(errRes.Diffs) != 1 || errRes.Diffs[0].Status != "failed" {
+		t.Fatalf("expected HealthDegraded failed diff on RawError, got %+v", errRes)
+	}
+
+	// Compare: header drift, policy accept drift, missing rule, unexpected rule, duplicate rule.
+	driftedRules := append([]string(nil), baseRules[1:]...) // drop rule[0]
+	driftedRules = append(driftedRules, baseRules[1])       // duplicate rule[1]
+	driftedRules = append(driftedRules, "tcp dport 8080 accept")
+	driftedSnap := *cleanSnap
+	driftedSnap.Nftables = &NftablesActual{
+		Table:     "inet host_firewall",
+		Chain:     "input",
+		ChainType: "nat",
+		Hook:      "output",
+		Priority:  "100",
+		Policy:    "accept",
+		Rules:     driftedRules,
+	}
+	driftRes := CompareHostTopology(target, &driftedSnap)
+	fields := make(map[string]bool, len(driftRes.Diffs))
+	for _, d := range driftRes.Diffs {
+		fields[d.Field] = true
+	}
+	for _, want := range []string{"chain_type", "hook", "priority", "policy", "missing_rule", "duplicate_rule", "unexpected_rule"} {
+		if !fields[want] {
+			t.Errorf("expected diff field %q, got diffs: %+v", want, driftRes.Diffs)
+		}
+	}
+
+	// Compare: decoy table/chain name must drift even when header and rules match.
+	decoySnap := *cleanSnap
+	decoySnap.Nftables = &NftablesActual{
+		Table:     "inet decoy_fw",
+		Chain:     "decoy_input",
+		ChainType: "filter",
+		Hook:      "input",
+		Priority:  "filter",
+		Policy:    "drop",
+		Rules:     append([]string(nil), baseRules...),
+	}
+	decoyRes := CompareHostTopology(target, &decoySnap)
+	if decoyRes.SyncStatus != SyncOutOfSync || len(decoyRes.Diffs) != 2 {
+		t.Fatalf("expected 2 drifted diffs (table + chain) for decoy snapshot, got %+v", decoyRes)
+	}
+	if decoyRes.Diffs[0].Field != "chain" || decoyRes.Diffs[1].Field != "table" {
+		t.Fatalf("expected chain and table diffs, got %+v", decoyRes.Diffs)
+	}
+
+	// Compare: rule_order drift when multiset matches.
+	reordered := append([]string(nil), baseRules...)
+	reordered[0], reordered[1] = reordered[1], reordered[0]
+	orderSnap := *cleanSnap
+	orderSnap.Nftables = &NftablesActual{
+		Table:     "inet host_firewall",
+		Chain:     "input",
+		ChainType: "filter",
+		Hook:      "input",
+		Priority:  "filter",
+		Policy:    "drop",
+		Rules:     reordered,
+	}
+	orderRes := CompareHostTopology(target, &orderSnap)
+	if len(orderRes.Diffs) != 1 || orderRes.Diffs[0].Field != "rule_order" {
+		t.Fatalf("expected single rule_order diff, got %+v", orderRes.Diffs)
+	}
+}
+
 func TestHostTopologyMultiSchemaAdapter(t *testing.T) {
 	anon := true
 	target := &HostTopologyTarget{

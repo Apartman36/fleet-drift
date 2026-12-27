@@ -416,7 +416,16 @@ host_topology:
   manual_packages:
     - curl
   nftables_baseline:
-    table: inet host_firewall
+    table: "inet host_firewall"
+    chain: "input"
+    chain_type: "filter"
+    hook: "input"
+    priority: "filter"
+    policy: "drop"
+    rules:
+      - 'iifname "lo" accept'
+      - "tcp dport 22 accept"
+      - "ip saddr { 192.0.2.10, 192.0.2.11 } tcp dport 10050 accept"
   expected_containers:
     web: {}
   ports_baseline:
@@ -451,6 +460,9 @@ host_topology:
 	}
 	if issues := domain.ValidateHostTopology(inv.HostTopology); len(issues) != 0 {
 		t.Fatalf("ValidateHostTopology issues: %v", issues)
+	}
+	if inv.HostTopology.Nftables == nil || inv.HostTopology.Nftables.Table != "inet host_firewall" || inv.HostTopology.Nftables.Policy != "drop" || len(inv.HostTopology.Nftables.Rules) != 3 {
+		t.Fatalf("unexpected nftables target: %+v", inv.HostTopology.Nftables)
 	}
 	if len(inv.HostTopology.Listeners) != 5 {
 		t.Fatalf("expected 5 listeners, got %d", len(inv.HostTopology.Listeners))
@@ -526,5 +538,35 @@ host_topology:
 	}
 	if issues := domain.ValidateHostTopology(badInv.HostTopology); len(issues) < 3 {
 		t.Fatalf("expected >= 3 validation issues, got %v", issues)
+	}
+
+	// Policy accept in nftables_baseline survives Load so ValidateHostTopology exits 2.
+	badNftPath := filepath.Join(dir, "bad-nft.yml")
+	badNftYAML := `
+host_topology:
+  nftables_baseline:
+    table: "inet host_firewall"
+    chain: "input"
+    chain_type: "filter"
+    hook: "input"
+    priority: "filter"
+    policy: "accept"
+    rules:
+      - 'iifname "lo" accept'
+  storage_baseline:
+    fstab_mounts:
+      - { target: "/", source: "LABEL=root", fstype: "ext4", options: "defaults" }
+    live_mounts:
+      - { target: "/", source: "/dev/sda1", fstype: "ext4" }
+`
+	if err := os.WriteFile(badNftPath, []byte(badNftYAML), 0o600); err != nil {
+		t.Fatalf("write bad nft: %v", err)
+	}
+	badNftInv, err := Load(LoadOptions{HostTopologyPath: badNftPath})
+	if err != nil {
+		t.Fatalf("Load bad nft policy should defer to ValidateHostTopology: %v", err)
+	}
+	if issues := domain.ValidateHostTopology(badNftInv.HostTopology); len(issues) != 1 || issues[0].Target != "nftables_baseline.policy" {
+		t.Fatalf("expected single nftables_baseline.policy issue, got %v", issues)
 	}
 }

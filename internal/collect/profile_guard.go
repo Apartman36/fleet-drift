@@ -73,6 +73,8 @@ type Profile struct {
 	LANIPs                 []string                 `yaml:"lan_ips"`
 	ExcludedFSTypes        []string                 `yaml:"excluded_fstypes"`
 	ExcludedTargetPrefixes []string                 `yaml:"excluded_target_prefixes"`
+	NftablesTable          string                   `yaml:"nftables_table"`
+	NftablesChain          string                   `yaml:"nftables_chain"`
 	SystemdUnits           []string                 `yaml:"systemd_units"`
 	PostgresClusters       []PostgresClusterProfile `yaml:"postgres_clusters"`
 	PgBouncer              *PgBouncerProfile        `yaml:"pgbouncer"`
@@ -204,6 +206,12 @@ func loadProfileWithPolicy(path, baseDir string, expectedUID uint32) (prof *Prof
 	dec.KnownFields(true)
 	if err := dec.Decode(&parsed); err != nil {
 		return nil, fmt.Errorf("parse profile %q: %w", path, err)
+	}
+	if parsed.NftablesTable != "" && !domain.IsValidNftablesTable(parsed.NftablesTable) {
+		return nil, fmt.Errorf("profile %q contains invalid nftables_table %q", path, parsed.NftablesTable)
+	}
+	if parsed.NftablesChain != "" && !domain.IsValidNftablesChain(parsed.NftablesChain) {
+		return nil, fmt.Errorf("profile %q contains invalid nftables_chain %q", path, parsed.NftablesChain)
 	}
 	for _, u := range parsed.SystemdUnits {
 		if !domain.IsValidUnitName(u) {

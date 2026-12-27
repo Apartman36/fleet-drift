@@ -507,3 +507,126 @@ func TestDockerInspectFormatMissingOptionalKeys(t *testing.T) {
 		t.Fatalf("unexpected decoded values: %+v", actual)
 	}
 }
+
+func TestCollectHostTopologyNftablesAndProfileGuard(t *testing.T) {
+	baseDir := t.TempDir()
+	if err := os.Chmod(baseDir, 0o755); err != nil {
+		t.Fatalf("chmod baseDir: %v", err)
+	}
+	myUID := uint32(os.Geteuid())
+
+	validProfile := filepath.Join(baseDir, "nft-valid.yml")
+	if err := os.WriteFile(validProfile, []byte("nftables_table: \"inet host_firewall\"\nnftables_chain: \"input\"\n"), 0o644); err != nil {
+		t.Fatalf("write valid profile: %v", err)
+	}
+	prof, err := loadProfileWithPolicy(validProfile, baseDir, myUID)
+	if err != nil {
+		t.Fatalf("expected valid nftables profile, got: %v", err)
+	}
+	if prof.NftablesTable != "inet host_firewall" || prof.NftablesChain != "input" {
+		t.Fatalf("unexpected profile nftables fields: %+v", prof)
+	}
+
+	for name, body := range map[string]string{
+		"bad_family": "nftables_table: \"bogus host_firewall\"\n",
+		"bad_inject": "nftables_table: \"inet fw;id\"\n",
+		"bad_chain":  "nftables_table: \"inet host_firewall\"\nnftables_chain: \"input;id\"\n",
+	} {
+		p := filepath.Join(baseDir, name+".yml")
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+		if _, err := loadProfileWithPolicy(p, baseDir, myUID); err == nil {
+			t.Errorf("expected profile guard to reject %s", name)
+		}
+	}
+
+	// Default chain "input" + fixed argv ["/usr/sbin/nft", "list", "table", "inet", "host_firewall"].
+	validOut := "table inet host_firewall {\n\tchain input {\n\t\ttype filter hook input priority filter; policy drop;\n\t\tiifname \"lo\" accept\n\t}\n}\n"
+	fx := &fakeExec{
+		outputs: map[string]string{
+			"/usr/bin/ss -tlnp":       "",
+			"/usr/bin/findmnt -rn":    "/ /dev/sda1 ext4 rw\n",
+			"/usr/sbin/swapon --show": "NAME TYPE SIZE USED PRIO\n",
+			"/usr/bin/docker volume":  "",
+			"/usr/sbin/nft list":      validOut,
+		},
+	}
+	snap, err := collectHostTopology(context.Background(), fx, &Profile{NftablesTable: "inet host_firewall"})
+	if err != nil {
+		t.Fatalf("collectHostTopology nftables: %v", err)
+	}
+	if snap.Nftables == nil || snap.Nftables.Policy != "drop" || snap.Nftables.Chain != "input" || len(snap.Nftables.Rules) != 1 {
+		t.Fatalf("unexpected nftables snapshot: %+v", snap.Nftables)
+	}
+	sawNft := false
+	for _, call := range fx.calls {
+		if len(call) > 0 && call[0] == "/usr/sbin/nft" {
+			sawNft = true
+			if strings.Join(call, "|") != "/usr/sbin/nft|list|table|inet|host_firewall" {
+				t.Fatalf("unexpected nft argv: %v", call)
+			}
+		}
+	}
+	if !sawNft {
+		t.Fatalf("expected /usr/sbin/nft call, got %v", fx.calls)
+	}
+
+	// Command failure fails closed.
+	errFx := &fakeExec{
+		outputs: fx.outputs,
+		errs:    map[string]error{"/usr/sbin/nft list": errors.New("nft failed")},
+	}
+	if _, err := collectHostTopology(context.Background(), errFx, &Profile{NftablesTable: "inet host_firewall"}); err == nil {
+		t.Fatalf("expected collectHostTopology to fail closed when nft command fails")
+	}
+
+	// Parse failure stores RawError (and degrades CompareHostTopology) rather than silently dropping.
+	badParseFx := &fakeExec{
+		outputs: map[string]string{
+			"/usr/bin/ss -tlnp":       "",
+			"/usr/bin/findmnt -rn":    "/ /dev/sda1 ext4 rw\n",
+			"/usr/sbin/swapon --show": "NAME TYPE SIZE USED PRIO\n",
+			"/usr/bin/docker volume":  "",
+			"/usr/sbin/nft list":      "table inet host_firewall {\n",
+		},
+	}
+	badSnap, err := collectHostTopology(context.Background(), badParseFx, &Profile{NftablesTable: "inet host_firewall"})
+	if err != nil {
+		t.Fatalf("expected RawError on parse failure, got error: %v", err)
+	}
+	if badSnap.Nftables == nil || badSnap.Nftables.RawError == "" {
+		t.Fatalf("expected populated RawError, got %+v", badSnap.Nftables)
+	}
+	target := &domain.HostTopologyTarget{
+		Nftables: &domain.NftablesTarget{
+			Table: "inet host_firewall", Chain: "input", ChainType: "filter", Hook: "input", Priority: "filter", Policy: "drop",
+			Rules: []string{`iifname "lo" accept`},
+		},
+	}
+	if res := domain.CompareHostTopology(target, badSnap); res.HealthStatus != domain.HealthDegraded {
+		t.Fatalf("expected HealthDegraded on RawError snapshot, got %+v", res)
+	}
+
+	// Empty NftablesTable skips /usr/sbin/nft.
+	skipFx := &fakeExec{
+		outputs: map[string]string{
+			"/usr/bin/ss -tlnp":       "",
+			"/usr/bin/findmnt -rn":    "/ /dev/sda1 ext4 rw\n",
+			"/usr/sbin/swapon --show": "NAME TYPE SIZE USED PRIO\n",
+			"/usr/bin/docker volume":  "",
+		},
+	}
+	skipSnap, err := collectHostTopology(context.Background(), skipFx, &Profile{})
+	if err != nil {
+		t.Fatalf("collectHostTopology without nftables: %v", err)
+	}
+	if skipSnap.Nftables != nil {
+		t.Fatalf("expected nil Nftables when table unset, got %+v", skipSnap.Nftables)
+	}
+	for _, call := range skipFx.calls {
+		if len(call) > 0 && call[0] == "/usr/sbin/nft" {
+			t.Fatalf("unexpected nft call when nftables_table unset: %v", call)
+		}
+	}
+}

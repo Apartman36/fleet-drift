@@ -407,12 +407,23 @@ type rawHostTopologyFile struct {
 }
 
 // rawHostTopology intentionally omits unrelated sibling sections (such as
-// declared_packages, manual_packages, nftables_baseline, expected_containers)
-// so shared host manifests load cleanly while ports_baseline and storage_baseline
-// stay strictly decoded and validated.
+// declared_packages, manual_packages, expected_containers)
+// so shared host manifests load cleanly while ports_baseline, nftables_baseline,
+// and storage_baseline stay strictly decoded and validated.
 type rawHostTopology struct {
-	PortsBaseline   rawPortsBaseline   `yaml:"ports_baseline"`
-	StorageBaseline rawStorageBaseline `yaml:"storage_baseline"`
+	PortsBaseline    rawPortsBaseline     `yaml:"ports_baseline"`
+	NftablesBaseline *rawNftablesBaseline `yaml:"nftables_baseline"`
+	StorageBaseline  rawStorageBaseline   `yaml:"storage_baseline"`
+}
+
+type rawNftablesBaseline struct {
+	Table     string   `yaml:"table"`
+	Chain     string   `yaml:"chain"`
+	ChainType string   `yaml:"chain_type"`
+	Hook      string   `yaml:"hook"`
+	Priority  string   `yaml:"priority"`
+	Policy    string   `yaml:"policy"`
+	Rules     []string `yaml:"rules"`
 }
 
 type rawPortsBaseline struct {
@@ -801,6 +812,22 @@ func convertHostTopology(raw *rawHostTopology) (*domain.HostTopologyTarget, erro
 	}
 	if err := appendListeners(domain.ScopeLoopback, raw.PortsBaseline.Loopback); err != nil {
 		return nil, err
+	}
+
+	if raw.NftablesBaseline != nil {
+		rules := make([]string, 0, len(raw.NftablesBaseline.Rules))
+		for _, r := range raw.NftablesBaseline.Rules {
+			rules = append(rules, strings.TrimSpace(r))
+		}
+		out.Nftables = &domain.NftablesTarget{
+			Table:     strings.TrimSpace(raw.NftablesBaseline.Table),
+			Chain:     strings.TrimSpace(raw.NftablesBaseline.Chain),
+			ChainType: strings.TrimSpace(raw.NftablesBaseline.ChainType),
+			Hook:      strings.TrimSpace(raw.NftablesBaseline.Hook),
+			Priority:  strings.TrimSpace(raw.NftablesBaseline.Priority),
+			Policy:    strings.TrimSpace(raw.NftablesBaseline.Policy),
+			Rules:     rules,
+		}
 	}
 
 	for _, m := range raw.StorageBaseline.FstabMounts {

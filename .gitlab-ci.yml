@@ -3,6 +3,7 @@ stages:
   - test
   - build
   - security
+  - release
 
 variables:
   GO_IMAGE: "golang:1.27.5-trixie@sha256:9e90ede802d84ae4c908cea5ebd9751386bd5c925d94e51c45b38844341e4e50"
@@ -57,7 +58,7 @@ go-build:
   image: "$GO_IMAGE"
   script:
     - mkdir -p dist
-    - CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${CI_COMMIT_SHORT_SHA} -X main.commit=${CI_COMMIT_SHA} -X main.date=${CI_COMMIT_TIMESTAMP}" -o dist/fleet-drift ./cmd/fleet-drift
+    - CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w -X main.version=${CI_COMMIT_TAG:-${CI_COMMIT_SHORT_SHA}} -X main.commit=${CI_COMMIT_SHA} -X main.date=${CI_COMMIT_TIMESTAMP}" -o dist/fleet-drift ./cmd/fleet-drift
     - ./dist/fleet-drift version
   artifacts:
     paths:
@@ -79,3 +80,18 @@ govulncheck:
     - mkdir -p "$GOBIN"
     - "if [ ! -x \"$GOBIN/govulncheck\" ]; then ok=0; for i in 1 2 3; do if go install golang.org/x/vuln/cmd/govulncheck@v1.11.0; then ok=1; break; fi; sleep 5; done; test \"$ok\" -eq 1; fi"
     - "\"$GOBIN/govulncheck\" ./..."
+
+publish-package:
+  stage: release
+  image: "$GO_IMAGE"
+  cache: []
+  needs:
+    - job: go-build
+      artifacts: true
+  rules:
+    - if: '$CI_COMMIT_TAG =~ /^v[0-9]+\.[0-9]+\.[0-9]+$/'
+  script:
+    - test -f dist/fleet-drift
+    - (cd dist && sha256sum fleet-drift | sed 's/fleet-drift/fleet-drift-linux-amd64/' > fleet-drift.sha256)
+    - 'curl -fsSL --header "JOB-TOKEN: ${CI_JOB_TOKEN}" --upload-file dist/fleet-drift "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/fleet-drift/${CI_COMMIT_TAG}/fleet-drift-linux-amd64"'
+    - 'curl -fsSL --header "JOB-TOKEN: ${CI_JOB_TOKEN}" --upload-file dist/fleet-drift.sha256 "${CI_API_V4_URL}/projects/${CI_PROJECT_ID}/packages/generic/fleet-drift/${CI_COMMIT_TAG}/fleet-drift.sha256"'

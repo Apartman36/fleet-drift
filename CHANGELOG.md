@@ -2,6 +2,10 @@
 
 ## 2026-12-27
 
+- **Host Topology `nftables_baseline` & Generic Package Registry Release** (`@maintainer | #6`):
+  - Added `NftablesTarget`, `NftablesActual`, strict `ValidateHostTopology` rules (`policy == "drop"`, table/chain/type/hook/priority/non-empty rules), balanced-brace `ParseNftListTable` parser (unquoted comment stripping, quote tracking, duplicate/unbalanced/unclosed-rule rejection, multi-line rule normalization), and `CompareHostTopology` diffs (`missing`, `failed` -> `HealthDegraded` on `RawError`, `chain_type`, `hook`, `priority`, `policy`, `missing_rule`, `unexpected_rule`, `duplicate_rule`, `rule_order`) in `internal/domain/host_topology.go`.
+  - Added validated `nftables_table` / `nftables_chain` fields to `collect.Profile` (`internal/collect/profile_guard.go`), fixed-argv `/usr/sbin/nft list table <family> <name>` collection with default chain `"input"` and redacted `RawError` on parse errors (`internal/collect/host_topology.go`), and `nftables_baseline:` decoding in `internal/inventory/loader.go`.
+  - Added tag-only `publish-package` job (`release` stage, digest-pinned `$GO_IMAGE`) to `.gitlab-ci.yml` publishing `fleet-drift-linux-amd64` and `fleet-drift.sha256` to the GitLab Generic Package Registry.
 - **Docker 29 Optional Inspect Key Guard** (`@maintainer | #5`):
   - Guarded optional `docker inspect --format` fields (`Health`, `MemorySwap`, `PidsLimit`, `CgroupParent`, `OomScoreAdj`, `StopTimeout`) with `index` in `internal/collect/docker.go` so Docker 29 `map[string]any` evaluation succeeds when containers omit those keys. Added strict `missingkey=error` template regression test (`TestDockerInspectFormatMissingOptionalKeys`).
 - **Host Topology Multi-Schema Adapter & Non-Blocking Userlist Open** (`@maintainer | #4`):

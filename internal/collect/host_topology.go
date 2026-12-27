@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/exist-ty/fleet-drift/internal/domain"
 )
@@ -66,8 +67,42 @@ func collectHostTopology(ctx context.Context, exec CommandExecutor, prof *Profil
 		liveMounts[i].Options = domain.RedactLines(liveMounts[i].Options)
 	}
 
+	var nftActual *domain.NftablesActual
+	if prof.NftablesTable != "" {
+		if !domain.IsValidNftablesTable(prof.NftablesTable) {
+			return nil, fmt.Errorf("invalid nftables_table %q", prof.NftablesTable)
+		}
+		chain := prof.NftablesChain
+		if chain == "" {
+			chain = "input"
+		}
+		if !domain.IsValidNftablesChain(chain) {
+			return nil, fmt.Errorf("invalid nftables_chain %q", chain)
+		}
+		family, name, ok := strings.Cut(prof.NftablesTable, " ")
+		if !ok {
+			return nil, fmt.Errorf("invalid nftables_table %q", prof.NftablesTable)
+		}
+		nftOut, err := exec.Run(ctx, "/usr/sbin/nft", "list", "table", family, name)
+		if err != nil {
+			return nil, fmt.Errorf("nft list table %s %s: %w", family, name, err)
+		}
+		parsed, err := domain.ParseNftListTable(string(nftOut), prof.NftablesTable, chain)
+		if err != nil {
+			nftActual = &domain.NftablesActual{
+				Table:    prof.NftablesTable,
+				Chain:    chain,
+				RawError: domain.Redact(err.Error()),
+			}
+		} else {
+			parsed.Rules = domain.RedactLines(parsed.Rules)
+			nftActual = parsed
+		}
+	}
+
 	return &domain.HostTopologySnapshot{
 		Listeners:     listeners,
+		Nftables:      nftActual,
 		FstabMounts:   fstabMounts,
 		LiveMounts:    liveMounts,
 		SwapDevices:   swapDevices,

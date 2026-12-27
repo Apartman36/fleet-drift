@@ -26,8 +26,24 @@ const (
 )
 
 var (
-	ssProcNameRe = regexp.MustCompile(`\("([^"]+)",pid=\d+,fd=\d+\)`)
+	ssProcNameRe      = regexp.MustCompile(`\("([^"]+)",pid=\d+,fd=\d+\)`)
+	nftTableRe        = regexp.MustCompile(`^(?:inet|ip|ip6|arp|bridge|netdev) [A-Za-z0-9_][A-Za-z0-9_.-]*$`)
+	nftChainRe        = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]*$`)
+	nftPriorityRe     = regexp.MustCompile(`^[A-Za-z0-9_+-]+$`)
+	nftBaseChainRe    = regexp.MustCompile(`^type\s+([a-z]+)\s+hook\s+([a-z]+)\s+priority\s+([A-Za-z0-9_+-]+)\s*;\s*policy\s+(accept|drop)\s*;?$`)
+	nftValidChainType = map[string]bool{"filter": true, "nat": true, "route": true}
+	nftValidHooks     = map[string]bool{"input": true, "forward": true, "output": true, "prerouting": true, "postrouting": true, "ingress": true, "egress": true}
 )
+
+// IsValidNftablesTable reports whether table matches "<family> <name>".
+func IsValidNftablesTable(table string) bool {
+	return nftTableRe.MatchString(table)
+}
+
+// IsValidNftablesChain reports whether chain is a safe nftables chain identifier.
+func IsValidNftablesChain(chain string) bool {
+	return nftChainRe.MatchString(chain)
+}
 
 // Listener describes a TCP listening socket.
 type Listener struct {
@@ -93,21 +109,46 @@ type DockerVolume struct {
 	Note           string `json:"note,omitempty"`
 }
 
+// NftablesTarget describes the expected nftables base chain and ordered rules.
+type NftablesTarget struct {
+	Table     string   `json:"table"`
+	Chain     string   `json:"chain"`
+	ChainType string   `json:"chain_type"`
+	Hook      string   `json:"hook"`
+	Priority  string   `json:"priority"`
+	Policy    string   `json:"policy"`
+	Rules     []string `json:"rules"`
+}
+
+// NftablesActual holds the parsed nftables base chain and rules from `nft list table`.
+type NftablesActual struct {
+	Table     string   `json:"table"`
+	Chain     string   `json:"chain"`
+	ChainType string   `json:"chain_type"`
+	Hook      string   `json:"hook"`
+	Priority  string   `json:"priority"`
+	Policy    string   `json:"policy"`
+	Rules     []string `json:"rules"`
+	RawError  string   `json:"raw_error,omitempty"`
+}
+
 // HostTopologyTarget is the declarative baseline for host_topology.
 type HostTopologyTarget struct {
-	LANIPs                 []string       `json:"lan_ips"`
-	Listeners              []Listener     `json:"listeners"`
-	FstabMounts            []FstabMount   `json:"fstab_mounts"`
-	ExcludedFSTypes        []string       `json:"excluded_fstypes"`
-	ExcludedTargetPrefixes []string       `json:"excluded_target_prefixes"`
-	LiveMounts             []LiveMount    `json:"live_mounts"`
-	SwapDevices            []SwapDevice   `json:"swap_devices"`
-	DockerVolumes          []DockerVolume `json:"docker_volumes"`
+	LANIPs                 []string        `json:"lan_ips"`
+	Listeners              []Listener      `json:"listeners"`
+	Nftables               *NftablesTarget `json:"nftables,omitempty"`
+	FstabMounts            []FstabMount    `json:"fstab_mounts"`
+	ExcludedFSTypes        []string        `json:"excluded_fstypes"`
+	ExcludedTargetPrefixes []string        `json:"excluded_target_prefixes"`
+	LiveMounts             []LiveMount     `json:"live_mounts"`
+	SwapDevices            []SwapDevice    `json:"swap_devices"`
+	DockerVolumes          []DockerVolume  `json:"docker_volumes"`
 }
 
 // HostTopologySnapshot is the read-only host snapshot for host_topology.
 type HostTopologySnapshot struct {
 	Listeners     []Listener        `json:"listeners"`
+	Nftables      *NftablesActual   `json:"nftables,omitempty"`
 	FstabMounts   []FstabMount      `json:"fstab_mounts"`
 	LiveMounts    []LiveMountActual `json:"live_mounts"`
 	SwapDevices   []SwapActual      `json:"swap_devices"`
@@ -250,6 +291,36 @@ func ValidateHostTopology(target *HostTopologyTarget) []ValidationIssue {
 			add(label, "duplicate listener entry")
 		}
 		seenListeners[key] = true
+	}
+
+	if n := target.Nftables; n != nil {
+		if !IsValidNftablesTable(n.Table) {
+			add("nftables_baseline.table", fmt.Sprintf("invalid nftables table %q", n.Table))
+		}
+		if !IsValidNftablesChain(n.Chain) {
+			add("nftables_baseline.chain", fmt.Sprintf("invalid nftables chain %q", n.Chain))
+		}
+		if !nftValidChainType[n.ChainType] {
+			add("nftables_baseline.chain_type", fmt.Sprintf("invalid chain_type %q (allowed: filter, nat, route)", n.ChainType))
+		}
+		if !nftValidHooks[n.Hook] {
+			add("nftables_baseline.hook", fmt.Sprintf("invalid hook %q (allowed: input, forward, output, prerouting, postrouting, ingress, egress)", n.Hook))
+		}
+		if !nftPriorityRe.MatchString(n.Priority) {
+			add("nftables_baseline.priority", fmt.Sprintf("invalid priority %q (must be non-empty without whitespace or semicolon)", n.Priority))
+		}
+		if n.Policy != "drop" {
+			add("nftables_baseline.policy", fmt.Sprintf("policy must be \"drop\", got %q", n.Policy))
+		}
+		if len(n.Rules) == 0 {
+			add("nftables_baseline.rules", "must be non-empty")
+		} else {
+			for i, r := range n.Rules {
+				if strings.TrimSpace(r) == "" {
+					add(fmt.Sprintf("nftables_baseline.rules[%d]", i), "rule must be non-empty")
+				}
+			}
+		}
 	}
 
 	if len(target.FstabMounts) == 0 {
@@ -557,6 +628,244 @@ func ParseDockerVolumes(text string) ([]DockerVolume, error) {
 	return out, nil
 }
 
+// ParseNftListTable parses `nft list table <family> <name>` output strictly
+// with balanced brace depth, unquoted comment stripping, and exact header matching.
+func ParseNftListTable(raw, expectedTable, expectedChain string) (*NftablesActual, error) {
+	if !IsValidNftablesTable(expectedTable) {
+		return nil, fmt.Errorf("invalid expected nftables table %q", expectedTable)
+	}
+	if !IsValidNftablesChain(expectedChain) {
+		return nil, fmt.Errorf("invalid expected nftables chain %q", expectedChain)
+	}
+	family, name, ok := strings.Cut(expectedTable, " ")
+	if !ok {
+		return nil, fmt.Errorf("invalid expected nftables table %q", expectedTable)
+	}
+	tableRe := regexp.MustCompile(`^table\s+` + regexp.QuoteMeta(family) + `\s+` + regexp.QuoteMeta(name) + `\s*\{$`)
+	chainRe := regexp.MustCompile(`^chain\s+` + regexp.QuoteMeta(expectedChain) + `\s*\{$`)
+
+	depth := 0
+	inTargetTable := false
+	targetTableDepth := 0
+	foundTargetTable := false
+	inTargetChain := false
+	targetChainDepth := 0
+	foundTargetChain := false
+
+	type baseChainHeader struct {
+		chainType string
+		hook      string
+		priority  string
+		policy    string
+	}
+	var baseChain *baseChainHeader
+	var rules []string
+	var multilineRule []string
+
+	for _, rawLine := range strings.Split(raw, "\n") {
+		line, opens, closes, err := stripNftCommentAndCountBraces(rawLine)
+		if err != nil {
+			return nil, err
+		}
+		if line == "" {
+			continue
+		}
+
+		prevDepth := depth
+		if prevDepth == 0 && tableRe.MatchString(line) {
+			if foundTargetTable {
+				return nil, fmt.Errorf("duplicate nftables table %q", expectedTable)
+			}
+			foundTargetTable = true
+			inTargetTable = true
+			targetTableDepth = prevDepth + opens - closes
+			depth = targetTableDepth
+			if targetTableDepth != 1 {
+				return nil, fmt.Errorf("unexpected brace layout for table %q: %q", expectedTable, rawLine)
+			}
+			continue
+		}
+
+		if inTargetTable && prevDepth == targetTableDepth && chainRe.MatchString(line) {
+			if foundTargetChain {
+				return nil, fmt.Errorf("duplicate nftables chain %q in table %q", expectedChain, expectedTable)
+			}
+			foundTargetChain = true
+			inTargetChain = true
+			targetChainDepth = prevDepth + opens - closes
+			depth = targetChainDepth
+			if targetChainDepth != targetTableDepth+1 {
+				return nil, fmt.Errorf("unexpected brace layout for chain %q: %q", expectedChain, rawLine)
+			}
+			continue
+		}
+
+		newDepth := prevDepth + opens - closes
+		if newDepth < 0 {
+			return nil, fmt.Errorf("unbalanced closing brace in nftables output: %q", rawLine)
+		}
+
+		if inTargetChain {
+			if newDepth < targetChainDepth {
+				if len(multilineRule) > 0 {
+					return nil, fmt.Errorf("unclosed multi-line rule in nftables chain %q", expectedChain)
+				}
+				inTargetChain = false
+				if newDepth < targetTableDepth {
+					inTargetTable = false
+				}
+			} else if len(multilineRule) > 0 {
+				multilineRule = append(multilineRule, line)
+				if newDepth == targetChainDepth {
+					rules = append(rules, normalizeNftRule(strings.Join(multilineRule, " ")))
+					multilineRule = nil
+				}
+			} else if prevDepth == targetChainDepth && newDepth > targetChainDepth {
+				multilineRule = append(multilineRule, line)
+			} else if prevDepth == targetChainDepth && newDepth == targetChainDepth {
+				if strings.HasPrefix(line, "type ") && strings.Contains(line, " hook ") {
+					if baseChain != nil {
+						return nil, fmt.Errorf("duplicate base-chain header in nftables chain %q", expectedChain)
+					}
+					match := nftBaseChainRe.FindStringSubmatch(line)
+					if match == nil {
+						return nil, fmt.Errorf("malformed nftables base-chain header: %q", line)
+					}
+					if !nftValidChainType[match[1]] {
+						return nil, fmt.Errorf("invalid nftables chain type %q", match[1])
+					}
+					if !nftValidHooks[match[2]] {
+						return nil, fmt.Errorf("invalid nftables hook %q", match[2])
+					}
+					baseChain = &baseChainHeader{
+						chainType: match[1],
+						hook:      match[2],
+						priority:  match[3],
+						policy:    match[4],
+					}
+				} else {
+					rules = append(rules, normalizeNftRule(line))
+				}
+			}
+		} else if inTargetTable && newDepth < targetTableDepth {
+			inTargetTable = false
+		}
+
+		depth = newDepth
+	}
+
+	if depth != 0 {
+		return nil, fmt.Errorf("unbalanced braces in nftables output (final depth=%d)", depth)
+	}
+	if !foundTargetTable {
+		return nil, fmt.Errorf("nftables table %q not found", expectedTable)
+	}
+	if !foundTargetChain {
+		return nil, fmt.Errorf("nftables chain %q not found in table %q", expectedChain, expectedTable)
+	}
+	if baseChain == nil {
+		return nil, fmt.Errorf("nftables base-chain declaration not found for %s chain %s", expectedTable, expectedChain)
+	}
+
+	return &NftablesActual{
+		Table:     expectedTable,
+		Chain:     expectedChain,
+		ChainType: baseChain.chainType,
+		Hook:      baseChain.hook,
+		Priority:  baseChain.priority,
+		Policy:    baseChain.policy,
+		Rules:     rules,
+	}, nil
+}
+
+func stripNftCommentAndCountBraces(rawLine string) (string, int, int, error) {
+	var b strings.Builder
+	b.Grow(len(rawLine))
+	inQuote := false
+	escaped := false
+	opens := 0
+	closes := 0
+	for _, r := range rawLine {
+		if escaped {
+			b.WriteRune(r)
+			escaped = false
+			continue
+		}
+		if r == '\\' && inQuote {
+			b.WriteRune(r)
+			escaped = true
+			continue
+		}
+		if r == '"' {
+			inQuote = !inQuote
+			b.WriteRune(r)
+			continue
+		}
+		if !inQuote {
+			if r == '#' {
+				break
+			}
+			if r == '{' {
+				opens++
+			} else if r == '}' {
+				closes++
+			}
+		}
+		b.WriteRune(r)
+	}
+	if inQuote {
+		return "", 0, 0, fmt.Errorf("unterminated string quote in nftables output: %q", rawLine)
+	}
+	return strings.TrimSpace(b.String()), opens, closes, nil
+}
+
+func normalizeNftRule(rule string) string {
+	var b strings.Builder
+	b.Grow(len(rule))
+	inQuote := false
+	escaped := false
+	pendingSpace := false
+	for _, r := range strings.TrimSpace(rule) {
+		if escaped {
+			if pendingSpace && b.Len() > 0 {
+				b.WriteByte(' ')
+			}
+			pendingSpace = false
+			b.WriteRune(r)
+			escaped = false
+			continue
+		}
+		if r == '\\' && inQuote {
+			b.WriteRune(r)
+			escaped = true
+			continue
+		}
+		if r == '"' {
+			if pendingSpace && b.Len() > 0 {
+				b.WriteByte(' ')
+			}
+			pendingSpace = false
+			inQuote = !inQuote
+			b.WriteRune(r)
+			continue
+		}
+		if !inQuote && (r == ' ' || r == '\t' || r == '\r' || r == '\n') {
+			pendingSpace = true
+			continue
+		}
+		if pendingSpace && b.Len() > 0 {
+			b.WriteByte(' ')
+		}
+		pendingSpace = false
+		b.WriteRune(r)
+	}
+	s := b.String()
+	for !inQuote && strings.HasSuffix(s, ";") {
+		s = strings.TrimSpace(strings.TrimSuffix(s, ";"))
+	}
+	return s
+}
+
 // CompareHostTopology compares expected host_topology baseline against a live snapshot.
 func CompareHostTopology(target *HostTopologyTarget, actual *HostTopologySnapshot) DomainResult {
 	res := DomainResult{Domain: DomainHostTopology, Diffs: []Diff{}}
@@ -569,6 +878,7 @@ func CompareHostTopology(target *HostTopologyTarget, actual *HostTopologySnapsho
 	}
 
 	compareListeners(&res, target, actual.Listeners)
+	compareNftables(&res, target.Nftables, actual.Nftables)
 	compareFstabMounts(&res, target.FstabMounts, actual.FstabMounts)
 	compareLiveMounts(&res, target, actual.LiveMounts)
 	compareSwap(&res, target.SwapDevices, actual.SwapDevices, actual.SwapLinks)
@@ -624,6 +934,94 @@ func compareListeners(res *DomainResult, target *HostTopologyTarget, actual []Li
 			label := fmt.Sprintf("%s:%s:%d", a.Scope, a.Addr, a.Port)
 			addDiff(res, "listeners", label, "present", "unexpected", "<absent>", a.Process)
 		}
+	}
+}
+
+func compareNftables(res *DomainResult, expected *NftablesTarget, actual *NftablesActual) {
+	if expected == nil {
+		return
+	}
+	nftTarget := expected.Table + "." + expected.Chain
+	if actual == nil {
+		addDiff(res, "nftables", nftTarget, "present", "missing", "present", "<missing>")
+		return
+	}
+	if actual.RawError != "" {
+		addDiff(res, "nftables", nftTarget, "collect", "failed", "ok", actual.RawError)
+		return
+	}
+
+	drifted := false
+	if expected.Table != actual.Table {
+		addDiff(res, "nftables", nftTarget, "table", "drifted", expected.Table, actual.Table)
+		drifted = true
+	}
+	if expected.Chain != actual.Chain {
+		addDiff(res, "nftables", nftTarget, "chain", "drifted", expected.Chain, actual.Chain)
+		drifted = true
+	}
+	if expected.ChainType != actual.ChainType {
+		addDiff(res, "nftables", nftTarget, "chain_type", "drifted", expected.ChainType, actual.ChainType)
+		drifted = true
+	}
+	if expected.Hook != actual.Hook {
+		addDiff(res, "nftables", nftTarget, "hook", "drifted", expected.Hook, actual.Hook)
+		drifted = true
+	}
+	if expected.Priority != actual.Priority {
+		addDiff(res, "nftables", nftTarget, "priority", "drifted", expected.Priority, actual.Priority)
+		drifted = true
+	}
+	if expected.Policy != actual.Policy {
+		addDiff(res, "nftables", nftTarget, "policy", "drifted", expected.Policy, actual.Policy)
+		drifted = true
+	}
+
+	expRules := make([]string, 0, len(expected.Rules))
+	expCounts := make(map[string]int, len(expected.Rules))
+	for _, r := range expected.Rules {
+		nr := normalizeNftRule(r)
+		expRules = append(expRules, nr)
+		expCounts[nr]++
+	}
+	actRules := make([]string, 0, len(actual.Rules))
+	actCounts := make(map[string]int, len(actual.Rules))
+	for _, r := range actual.Rules {
+		nr := normalizeNftRule(r)
+		actRules = append(actRules, nr)
+		actCounts[nr]++
+	}
+
+	for _, rule := range slices.Sorted(maps.Keys(expCounts)) {
+		ec := expCounts[rule]
+		ac := actCounts[rule]
+		if ac == 0 {
+			addDiff(res, "nftables", nftTarget, "missing_rule", "missing", rule, "<missing>")
+			drifted = true
+		} else if ac < ec {
+			addDiff(res, "nftables", nftTarget, "missing_rule", "missing",
+				fmt.Sprintf("count=%d (%s)", ec, rule), fmt.Sprintf("count=%d (%s)", ac, rule))
+			drifted = true
+		} else if ac > ec {
+			addDiff(res, "nftables", nftTarget, "duplicate_rule", "drifted",
+				fmt.Sprintf("count=%d (%s)", ec, rule), fmt.Sprintf("count=%d (%s)", ac, rule))
+			drifted = true
+		}
+	}
+	for _, rule := range slices.Sorted(maps.Keys(actCounts)) {
+		if expCounts[rule] == 0 {
+			addDiff(res, "nftables", nftTarget, "unexpected_rule", "unexpected", "<absent>", rule)
+			drifted = true
+		}
+	}
+	if maps.Equal(expCounts, actCounts) && !slices.Equal(expRules, actRules) {
+		addDiff(res, "nftables", nftTarget, "rule_order", "drifted",
+			strings.Join(expRules, "; "), strings.Join(actRules, "; "))
+		drifted = true
+	}
+
+	if !drifted {
+		res.Matched++
 	}
 }
 
