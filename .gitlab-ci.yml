@@ -1,0 +1,81 @@
+stages:
+  - lint
+  - test
+  - build
+  - security
+
+variables:
+  GO_IMAGE: "golang:1.27.5-trixie@sha256:9e90ede802d84ae4c908cea5ebd9751386bd5c925d94e51c45b38844341e4e50"
+  GO_ALPINE_IMAGE: "golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa"
+  GOMODCACHE: "$CI_PROJECT_DIR/.cache/go-mod"
+  GOCACHE: "$CI_PROJECT_DIR/.cache/go-build"
+  GOBIN: "$CI_PROJECT_DIR/.cache/go-bin"
+  GOTOOLCHAIN: "local"
+
+default:
+  interruptible: true
+  cache:
+    key:
+      files:
+        - go.sum
+    paths:
+      - .cache/go-mod
+      - .cache/go-build
+      - .cache/go-bin
+
+go-vet:
+  stage: lint
+  image: "$GO_IMAGE"
+  script:
+    - out="$(gofmt -l cmd internal)"; test -z "$out" || { printf '%s\n' "$out"; exit 1; }
+    - go vet ./...
+
+changelog-check:
+  stage: lint
+  image: "$GO_ALPINE_IMAGE"
+  cache: []
+  script:
+    - test -f CHANGELOG.md
+    - "grep -qE '^## [0-9]{4}-[0-9]{2}-[0-9]{2}' CHANGELOG.md"
+    - "grep -qE '@[A-Za-z0-9._-]+ \\| #[0-9]+' CHANGELOG.md"
+
+go-test-race:
+  stage: test
+  image: "$GO_IMAGE"
+  script:
+    - set -o pipefail
+    - CGO_ENABLED=1 go test -v -race -count=1 ./... | tee test.log
+    - test "$(grep -c -- '--- SKIP' test.log || true)" -eq 0
+  artifacts:
+    when: always
+    paths:
+      - test.log
+    expire_in: 7 days
+
+go-build:
+  stage: build
+  image: "$GO_IMAGE"
+  script:
+    - mkdir -p dist
+    - CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X main.version=${CI_COMMIT_SHORT_SHA} -X main.commit=${CI_COMMIT_SHA} -X main.date=${CI_COMMIT_TIMESTAMP}" -o dist/fleet-drift ./cmd/fleet-drift
+    - ./dist/fleet-drift version
+  artifacts:
+    paths:
+      - dist/fleet-drift
+    expire_in: 14 days
+
+govulncheck:
+  stage: security
+  image: "$GO_ALPINE_IMAGE"
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+    - if: '$CI_PIPELINE_SOURCE == "web"'
+      when: manual
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+      changes:
+        - go.mod
+        - go.sum
+  script:
+    - mkdir -p "$GOBIN"
+    - "if [ ! -x \"$GOBIN/govulncheck\" ]; then ok=0; for i in 1 2 3; do if go install golang.org/x/vuln/cmd/govulncheck@v1.11.0; then ok=1; break; fi; sleep 5; done; test \"$ok\" -eq 1; fi"
+    - "\"$GOBIN/govulncheck\" ./..."
